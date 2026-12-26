@@ -351,6 +351,31 @@ def main(argv):
     if cmd == "put":
         put(argv[2], argv[3], argv[4])
         return 0
+    if cmd == "diff":
+        # diff <image> <generation-a> <generation-b>: what changed
+        # between two generations, by path and slice address.
+        _, _, man_a, _ = load(argv[2], int(argv[3]))
+        _, _, man_b, _ = load(argv[2], int(argv[4]))
+        a = {e["path"]: e for e in man_a}
+        b = {e["path"]: e for e in man_b}
+        changed = []
+        for path in sorted(set(a) | set(b)):
+            ea, eb = a.get(path), b.get(path)
+            if ea is not None and eb is not None and \
+                    ea["sha256"] == eb["sha256"]:
+                continue
+            addr_a = {tuple(x) for x in ea["addresses"]} if ea else set()
+            addr_b = {tuple(x) for x in eb["addresses"]} if eb else set()
+            changed.append({
+                "path": path,
+                "size_a": ea["size"] if ea else None,
+                "size_b": eb["size"] if eb else None,
+                "parts_added": len(addr_b - addr_a),
+                "parts_removed": len(addr_a - addr_b)})
+        print(json.dumps({"generation_a": int(argv[3]),
+                          "generation_b": int(argv[4]),
+                          "changed": changed}, indent=1))
+        return 0
     generation = None
     if "--generation" in argv:
         i = argv.index("--generation")
