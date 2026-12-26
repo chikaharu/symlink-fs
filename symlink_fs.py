@@ -345,9 +345,17 @@ def put(image, path, source):
                     for r in records)
     with open(image, "ab") as f:
         f.write(blob)
+    total_parts = max(1, len(addresses))
+    new_rate = (len(records) - 1) / total_parts
+    old = next((e for e in manifest if e["path"] == path), None)
+    edit_ratio = (abs(len(data) - old["size"]) / old["size"]
+                  if old and old["size"] else 1.0)
     print(json.dumps({"path": path, "generation": gen,
                       "appended_bytes": len(blob),
-                      "new_parts": len(records) - 1}))
+                      "new_parts": len(records) - 1,
+                      "new_rate": round(new_rate, 4),
+                      "adversarial_insert": bool(
+                          new_rate > 0.5 and edit_ratio < 0.01)}))
 
 
 def read_file(slices, entry):
