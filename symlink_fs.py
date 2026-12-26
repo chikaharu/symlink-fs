@@ -10,6 +10,7 @@ type 4 = generation-local slice, type 2 = manifest.
 import datetime
 import hashlib
 import json
+import os
 import pathlib
 import random
 import struct
@@ -362,6 +363,70 @@ def read_file(slices, entry):
     return b"".join(slices[tuple(a)] for a in entry["addresses"])
 
 
+def grep_generations(image, needle):
+    """Search every generation; report first generation each path
+    contained the needle, so a rollback target can be chosen."""
+    _, _, _, info = load(image)
+    first_seen = {}
+    hits = []
+    for gen in range(info["max_gen"] + 1):
+        slices, _, manifest, _ = load(image, gen)
+        for e in manifest:
+            if needle in read_file(slices, e):
+                hits.append({"path": e["path"], "generation": gen})
+                first_seen.setdefault(e["path"], gen)
+    print(json.dumps({"needle": needle.decode("utf-8", "replace"),
+                      "first_seen_generation": first_seen,
+                      "hits": hits}, indent=1))
+
+
+def checkout(image, generation, outdir):
+    """Materialize every file at one generation, together, so a
+    related set rolls back as one snapshot, not file by file."""
+    slices, _, manifest, _ = load(image, generation)
+    out = pathlib.Path(outdir)
+    for e in manifest:
+        dest = out / e["path"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(read_file(slices, e))
+    print(json.dumps({"generation": generation,
+                      "files": len(manifest), "outdir": str(out)}))
+
+
+def forget(image, path):
+    """Right to delete: rewrite the image without one path in any
+    generation, dropping slices no remaining entry references.
+    The old image is replaced only after the new one verifies."""
+    slices, kinds, manifest, info = load(image)
+    kept = []
+    for gen in range(info["max_gen"] + 1):
+        _, _, man_g, _ = load(image, gen)
+        for e in man_g:
+            if e["path"] != path and e not in kept:
+                kept.append(e)
+    referenced = {tuple(a) for e in kept for a in e["addresses"]}
+    records = []
+    line = 0
+    for addr in sorted(referenced):
+        records.append((line, kinds[addr], 0, addr[0], addr[1],
+                        slices[addr]))
+        line += 1
+    if kept:
+        payload = lnkr5_encode(manifest_tokens(kept))
+        records.append((line, 2, info["max_gen"], 0, 0, payload))
+    blob = b"".join(REC.pack(r[0], r[1], r[2], r[3], r[4], len(r[5])) + r[5]
+                    for r in records)
+    tmp = image + ".forget-tmp"
+    pathlib.Path(tmp).write_bytes(blob)
+    s2, _, m2, _ = load(tmp)
+    assert all(sha(read_file(s2, e)) == e["sha256"] for e in m2)
+    assert all(e["path"] != path for e in m2)
+    os.replace(tmp, image)
+    print(json.dumps({"forgotten": path, "kept_entries": len(kept),
+                      "kept_parts": len(referenced),
+                      "image_bytes": len(blob)}))
+
+
 def main(argv):
     if len(argv) < 3:
         print("usage: symlink_fs.py mkfs <dir> <image> | "
@@ -375,6 +440,15 @@ def main(argv):
         return 0
     if cmd == "put":
         put(argv[2], argv[3], argv[4])
+        return 0
+    if cmd == "grep":
+        grep_generations(argv[2], argv[3].encode())
+        return 0
+    if cmd == "checkout":
+        checkout(argv[2], int(argv[3]), argv[4])
+        return 0
+    if cmd == "forget":
+        forget(argv[2], argv[3])
         return 0
     if cmd == "diff":
         # diff <image> <generation-a> <generation-b>: what changed
